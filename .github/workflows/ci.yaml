@@ -132,8 +132,10 @@ jobs:
           VALIDATE_XML: true
           VALIDATE_YAML: true
 
+  # Tags the next version if main has unreleased commits that .semrel.yaml maps to a
+  # version bump. The CI run on the tag publishes the release.
   release:
-    if: github.repository_owner == 'jkroepke' && github.ref_name == 'main'
+    if: github.repository_owner == 'jkroepke' && github.ref == 'refs/heads/main'
     name: Release
     runs-on: ubuntu-latest
     environment: "Create Release Tag"
@@ -144,34 +146,52 @@ jobs:
       - goreleaser
       - super-lint
     permissions:
-      contents: write
+      actions: write # start CI on the new tag
+      contents: write # push the tag
     steps:
-      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
-        id: app-token
-        with:
-          app-id: 1248576
-          private-key: ${{ secrets.AUTOMATION_APP_PRIVATE_KEY }}
-          permission-contents: write
-
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-          persist-credentials: 'false'
+          persist-credentials: 'true' # semrel pushes with git
 
-      - name: Setup Node.js
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      # CI runs can finish out of order. An older commit can't see the tag of a
+      # newer one, so only the run on the latest commit creates a release.
+      - name: Check for newer commits
+        id: main
+        run: |
+          latest=$(git ls-remote origin refs/heads/main | cut -f1)
+          if [[ "$latest" == "$GITHUB_SHA" ]]; then
+            echo "latest=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "main is at $latest, the CI run on that commit creates the release"
+          fi
 
-      - name: Release
+      - name: Configure git identity
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      - name: Tag the next version
+        id: semrel
+        if: steps.main.outputs.latest == 'true'
+        uses: SemRels/semrel@b7b407d697afdfe21b323d445c61456d88d0dd88 # v0.32.1
+
+      # A tag pushed with GITHUB_TOKEN does not trigger the tag push run of CI,
+      # but a workflow_dispatch does.
+      - name: Start CI on the new tag
+        if: steps.semrel.outputs.released == 'true'
+        run: gh workflow run ci.yaml --ref "$TAG"
         env:
-          GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
-        run: npx -y semantic-release
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ steps.semrel.outputs.version }}
 
   publish:
     name: Publish package
     environment: Publish Release
     if: >-
-      github.event_name == 'push'
+      github.repository_owner == 'jkroepke'
       && startsWith(github.ref, 'refs/tags/v')
     needs:
       - build
